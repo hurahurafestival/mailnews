@@ -45,6 +45,28 @@ function allowedNewsUrl(value) {
       NEWS_IMAGE_HOSTS.some(host => u.hostname === host || u.hostname.endsWith("." + host));
   } catch { return false; }
 }
+async function resolveNewsFeed(request, ctx, origin) {
+  const url = new URL(request.url);
+  const query = (url.searchParams.get("q") || "").trim().slice(0, 240);
+  if (!query) return json({ error: "Parameter q wajib diisi." }, 400, origin);
+  const cache = caches.default;
+  const cacheKey = new Request("https://mailnews-news-cache/" + encodeURIComponent(query));
+  const cached = await cache.match(cacheKey);
+  if (cached) return new Response(cached.body, { status: 200, headers: { ...Object.fromEntries(cached.headers), ...corsHeaders(origin), "X-Mailnews-Cache": "HIT" } });
+  try {
+    const rssUrl = "https://news.google.com/rss/search?q=" + encodeURIComponent(query) + "&hl=id&gl=ID&ceid=ID:id";
+    const upstream = await fetch(rssUrl, { headers: { "User-Agent": "Mozilla/5.0 (compatible; Mailnews/1.0)", "Accept": "application/rss+xml, application/xml, text/xml" }, cf: { cacheTtl: 300, cacheEverything: true } });
+    if (!upstream.ok) return json({ error: "Google News RSS gagal diakses.", providerStatus: upstream.status }, 502, origin);
+    const xml = (await upstream.text()).slice(0, 1200000);
+    if (!xml.includes("<rss") && !xml.includes("<feed")) return json({ error: "Respons sumber bukan RSS yang valid." }, 502, origin);
+    const response = new Response(xml, { status: 200, headers: { "Content-Type": "application/rss+xml; charset=utf-8", "Cache-Control": "public, max-age=0, s-maxage=300", ...corsHeaders(origin), "X-Mailnews-Provider": "Google News RSS" } });
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    return response;
+  } catch (error) {
+    return json({ error: "Tidak dapat mengambil Google News RSS.", details: String(error) }, 502, origin);
+  }
+}
+
 function imageFromHtml(html, pageUrl) {
   const tags = html.match(/<meta\b[^>]*>/gi) || [];
   const candidates = [];
@@ -124,6 +146,7 @@ export default {
     const path = "/" + url.pathname.split("/").filter(Boolean).join("/");
 
     if (path === "/news-image") return resolveNewsImage(request, ctx, origin);
+    if (path === "/news-feed") return resolveNewsFeed(request, ctx, origin);
 
     // Official AFC fallback for Indonesian domestic league standings.
     // This route is independent of the API-Football subscription/key.
