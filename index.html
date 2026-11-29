@@ -116,28 +116,40 @@ function imageFrom(item){
  return urls.map(x=>x.replace(/&amp;/g,'&').trim()).find(x=>/^https?:\/\//i.test(x)&&!/(?:1x1|pixel|spacer|tracking)/i.test(x))||'';
 }
 async function loadFeed(feed){
- const queries=[feed.q,...(feed.outlets||[])].filter(Boolean).slice(0,3);
+ const queries=[feed.q,...(feed.outlets||[])].filter(Boolean).slice(0,1);
  const results=await Promise.allSettled(queries.map(async query=>{
-  const endpoint='https://mailnews-footbal-api.hurahurafestibal.workers.dev/news-feed?q='+encodeURIComponent(query);
-  const response=await fetch(endpoint,{signal:AbortSignal.timeout(12000),cache:'no-store'});
-  if(!response.ok){let detail='HTTP '+response.status;try{const data=await response.json();detail=data.error||detail}catch{}throw Error(detail)}
-  const xml=await response.text(),doc=new DOMParser().parseFromString(xml,'text/xml');
-  if(doc.querySelector('parsererror'))throw Error('Format RSS tidak valid');
-  return [...doc.querySelectorAll('item')].map(node=>{
-   const get=name=>node.getElementsByTagName(name)[0]?.textContent?.trim()||'';
-   const rawTitle=get('title'),titleSource=rawTitle.match(/\s[-–|]\s([^–—-]{2,60})$/);
-   const source=get('source')||titleSource?.[1]||'Penerbit berita';
-   const item={title:titleSource?rawTitle.slice(0,titleSource.index).trim():rawTitle,description:newsExcerpt({description:get('description'),'content:encoded':get('content:encoded')}),url:get('link'),date:get('pubDate'),category:feed.category,source};
-   item.image=imageFrom({description:get('description'),'content:encoded':get('content:encoded')});
-   return item;
-  }).filter(item=>item.title&&item.url);
+  const rss='https://news.google.com/rss/search?q='+encodeURIComponent(query)+'&hl=id&gl=ID&ceid=ID:id';
+  let items=[],lastError='';
+  try{
+   const endpoint='https://mailnews-footbal-api.hurahurafestibal.workers.dev/news-feed?q='+encodeURIComponent(query);
+   const response=await fetch(endpoint,{signal:AbortSignal.timeout(9000),cache:'no-store'});
+   if(!response.ok)throw Error('Proxy berita HTTP '+response.status);
+   const xml=await response.text(),doc=new DOMParser().parseFromString(xml,'text/xml');
+   if(doc.querySelector('parsererror'))throw Error('Format RSS proxy tidak valid');
+   items=[...doc.querySelectorAll('item')].map(node=>{
+    const get=name=>node.getElementsByTagName(name)[0]?.textContent?.trim()||'';
+    const rawTitle=get('title'),titleSource=rawTitle.match(/\s[-–|]\s([^–—-]{2,60})$/);
+    const source=get('source')||titleSource?.[1]||'Penerbit berita';
+    const item={title:titleSource?rawTitle.slice(0,titleSource.index).trim():rawTitle,description:newsExcerpt({description:get('description'),'content:encoded':get('content:encoded')}),url:get('link'),date:get('pubDate'),category:feed.category,source};
+    item.image=imageFrom({description:get('description'),'content:encoded':get('content:encoded')});return item;
+   }).filter(item=>item.title&&item.url);
+   if(items.length)return items;
+   throw Error('RSS proxy tidak berisi artikel');
+  }catch(error){lastError=String(error?.message||error)}
+  // Fallback lama: RSS2JSON, agar feed tetap hidup jika upstream RSS proxy gagal.
+  const fallback='https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(rss);
+  const response=await fetch(fallback,{signal:AbortSignal.timeout(9000),cache:'no-store'});
+  if(!response.ok)throw Error(lastError+'; RSS2JSON HTTP '+response.status);
+  const data=await response.json();
+  if(data.status!=='ok'||!Array.isArray(data.items))throw Error(lastError+'; '+(data.message||'RSS2JSON tidak mengirim artikel'));
+  return data.items.map(x=>({title:x.title||'',description:newsExcerpt(x),url:x.link||'',date:x.pubDate||'',category:feed.category,source:x.author||x.source||'Google News',image:imageFrom(x)})).filter(x=>x.title&&x.url);
  }));
  const items=results.flatMap(x=>x.status==='fulfilled'?x.value:[]);
- if(!items.length)throw Error('RSS tidak mengirim artikel untuk '+feed.category);
+ if(!items.length)throw Error('Feed '+feed.category+' gagal: '+(results.find(x=>x.status==='rejected')?.reason?.message||'tidak ada artikel'));
  return items;
 }
 
-const NEWS_CACHE_KEY='mailnews-news-cache-v9',NEWS_CACHE_TTL=10*60*1000;
+const NEWS_CACHE_KEY='mailnews-news-cache-v10',NEWS_CACHE_TTL=10*60*1000;
 function titleTokens(value){
  const stop=new Set(['yang','dan','dari','untuk','dengan','the','and','for','with','saat','ini','itu','resmi','jadi','bola','football','sepak']);
  return String(value||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(x=>x.length>2&&!stop.has(x));
@@ -235,7 +247,7 @@ async function loadNews(force=false){
  try{
   if(cached?.items?.length){
    articles=cached.items;newsLastUpdated=cached.savedAt||null;render();
-   if(!force&&Date.now()-new Date(cached.savedAt).getTime()<NEWS_CACHE_TTL){const changed=await enrichMissingImages(articles);if(changed){try{localStorage.setItem(NEWS_CACHE_KEY,JSON.stringify({savedAt:cached.savedAt,items:articles.slice(0,150)}))}catch{}render()}return;}
+   if(!force&&Date.now()-new Date(cached.savedAt).getTime()<NEWS_CACHE_TTL){enrichMissingImages(articles).then(changed=>{if(changed){try{localStorage.setItem(NEWS_CACHE_KEY,JSON.stringify({savedAt:cached.savedAt,items:articles.slice(0,150)}))}catch{}render()}}).catch(()=>{});return;}
   }
   const collected=[];let failed=0;
   // Muat kategori bertahap agar RSS tidak menerima puluhan permintaan sekaligus.
@@ -552,7 +564,7 @@ async function loadStandings(league,force=false){
    const seasons=[apiConfig?.standingsSeason,new Date().getFullYear(),new Date().getFullYear()-1].filter((v,i,a)=>v&&a.indexOf(v)===i);
    for(const season of seasons){
     try{
-     const apiResponse=await fetch('https://mailnews-footbal-api.hurahurafestibal.workers.dev/standings?league='+apiLeague+'&season='+season+'',{cache:'no-store'});
+     const apiResponse=await fetch('https://mailnews-footbal-api.hurahurafestibal.workers.dev/standings?league='+apiLeague+'&season='+season+'',{cache:'no-store',signal:AbortSignal.timeout(10000)});
      const apiData=await apiResponse.json();
      if(!apiResponse.ok||apiData.errors&&Object.keys(apiData.errors).length){apiFailure='API-Football HTTP '+apiResponse.status+' · '+JSON.stringify(apiData.errors||apiData.error||{});continue}
      const apiRows=apiData.response?.[0]?.league?.standings?.flat()||[];
@@ -567,7 +579,7 @@ async function loadStandings(league,force=false){
    }
    console.warn('API-Football standings unavailable:',apiFailure);
   }
-  const r=await fetch('https://site.api.espn.com/apis/v2/sports/soccer/'+encodeURIComponent(league)+'/standings',{cache:'no-store'});
+  const r=await fetch('https://site.api.espn.com/apis/v2/sports/soccer/'+encodeURIComponent(league)+'/standings',{cache:'no-store',signal:AbortSignal.timeout(10000)});
   if(!r.ok)throw Error('Klasemen tidak tersedia');
   const data=await r.json(),entries=collectStandingEntries(data);
   const espnSeasonYear=Number(data.season?.year||String(data.season?.displayName||'').match(/20\d{2}/)?.[0]||0);
@@ -605,7 +617,7 @@ async function loadStandings(league,force=false){
   if(league==='ger.1'){
    try{
     const season=new Date().getMonth()>=6?new Date().getFullYear():new Date().getFullYear()-1;
-    const secondary=await fetch('https://api.openligadb.de/getbltable/bl1/'+season,{cache:'no-store'});
+    const secondary=await fetch('https://api.openligadb.de/getbltable/bl1/'+season,{cache:'no-store',signal:AbortSignal.timeout(10000)});
     if(!secondary.ok)throw Error('OpenLigaDB unavailable');
     const table=await secondary.json();
     if(!Array.isArray(table)||!table.length)throw Error('No secondary table');
