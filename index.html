@@ -265,7 +265,7 @@ async function loadNews(force=false){
   }).catch(()=>{});
  }catch(e){
   if(cached?.items?.length){articles=cached.items;newsLastUpdated=cached.savedAt||null;render();$('#resultCount').textContent='Mode cache · '+timeAgo(cached.savedAt);}
-  else{grid.innerHTML='<div class="empty">Berita otomatis belum dapat dimuat saat ini.<br>Periksa koneksi internet lalu coba muat ulang halaman.<br><br><button class="filter active" onclick="loadNews(true)">Coba lagi</button></div>';$('#resultCount').textContent='Sumber belum tersedia';}
+  else{grid.innerHTML='<div class="empty">Berita otomatis belum dapat dimuat.<br><small>'+esc(e?.message||'Periksa koneksi ke sumber berita.')+'</small><br><br><button class="filter active" onclick="loadNews(true)">Coba lagi</button></div>';$('#resultCount').textContent='Sumber belum tersedia · '+(e?.message||'periksa koneksi');}
  }finally{newsRefreshBusy=false;}
 }
 function detailUrl(a){const p=new URLSearchParams({title:a.title,description:a.description,url:a.url,image:a.image||'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=',category:a.category,date:a.date||'',sources:JSON.stringify(a.sources||[]),synthesis:a.synthesis||'',paragraphs:JSON.stringify(a.paragraphs||[]),editorialType:a.editorialType||'Berita Utama'});return 'article.html?'+p.toString()}
